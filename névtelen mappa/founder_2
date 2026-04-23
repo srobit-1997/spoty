@@ -1,0 +1,162 @@
+const fs = require("fs");
+const path = require("path");
+
+// =========================
+// CONFIG
+// =========================
+
+const BASE_DIR = __dirname;
+
+const MUSIC_DIR = path.join(BASE_DIR, "music");
+const NF_DIR = path.join(BASE_DIR, "NF");
+const UPLOADED_DIR = path.join(BASE_DIR, "uploaded");
+
+const INPUT_FILE = path.join(BASE_DIR, "not_found.txt");
+const REPORT_FILE = path.join(BASE_DIR, "report.txt");
+
+// Spotify token (ide jön majd a tied)
+const ACCESS_TOKEN = "YOUR_SPOTIFY_TOKEN";
+
+// =========================
+// INIT FOLDERS
+// =========================
+
+for (const dir of [NF_DIR, UPLOADED_DIR]) {
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir);
+  }
+}
+
+// =========================
+// HELPERS
+// =========================
+
+function cleanTitle(name) {
+  return name
+    .replace(/\.[^/.]+$/, "")
+    .replace(/\[.*?\]/g, "")
+    .replace(/\(.*?\)/g, "")
+    .replace(/cd\d+/gi, "")
+    .replace(/\d+\s*-\s*/g, "")
+    .replace(/official|remaster|remix|hd|audio|video/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function splitArtist(title) {
+  const parts = title.split("-");
+  if (parts.length >= 2) {
+    return {
+      artist: parts[0].trim(),
+      track: parts.slice(1).join("-").trim()
+    };
+  }
+  return { artist: "", track: title.trim() };
+}
+
+function youtubeSearch(query) {
+  return `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+}
+
+// =========================
+// SPOTIFY SEARCH
+// =========================
+
+async function searchSpotify(query) {
+  const res = await fetch(
+    `https://api.spotify.com/v1/search?q=${encodeURIComponent(query)}&type=track&limit=1`,
+    {
+      headers: {
+        Authorization: `Bearer ${ACCESS_TOKEN}`
+      }
+    }
+  );
+
+  if (!res.ok) return null;
+
+  const data = await res.json();
+  return data.tracks?.items?.[0] || null;
+}
+
+// =========================
+// SAFE MOVE
+// =========================
+
+function safeMove(src, destDir, file) {
+  if (!fs.existsSync(src)) return false;
+
+  const dest = path.join(destDir, file);
+
+  // guard: same path bug prevention
+  if (src === dest) return false;
+
+  try {
+    fs.renameSync(src, dest);
+    return true;
+  } catch (err) {
+    console.log("❌ move error:", err.message);
+    return false;
+  }
+}
+
+// =========================
+// MAIN
+// =========================
+
+async function run() {
+  const lines = fs.readFileSync(INPUT_FILE, "utf-8")
+    .split("\n")
+    .filter(Boolean);
+
+  let report = [];
+
+  for (const file of lines) {
+    const src = path.join(MUSIC_DIR, file);
+
+    const cleaned = cleanTitle(file);
+    const { artist, track } = splitArtist(cleaned);
+
+    const query = `${artist} ${track}`.trim();
+
+    console.log("\n====================");
+    console.log("FILE:", file);
+    console.log("QUERY:", query);
+
+    let foundTrack = null;
+
+    try {
+      foundTrack = await searchSpotify(query);
+    } catch (e) {
+      console.log("⚠️ Spotify error");
+    }
+
+    if (foundTrack) {
+      console.log("✅ FOUND:", foundTrack.name, "-", foundTrack.artists[0].name);
+
+      safeMove(src, UPLOADED_DIR, file);
+
+      report.push(`FOUND: ${file} -> ${foundTrack.name}`);
+
+      // ide jönne playlist add:
+      // addToPlaylist(foundTrack.uri)
+
+    } else {
+      console.log("❌ NOT FOUND");
+
+      const yt = youtubeSearch(query);
+
+      console.log("🔎 YouTube:", yt);
+
+      const moved = safeMove(src, NF_DIR, file);
+
+      report.push(`NF: ${file} -> ${yt} -> moved:${moved}`);
+    }
+  }
+
+  fs.writeFileSync(REPORT_FILE, report.join("\n"), "utf-8");
+
+  console.log("\n✔ DONE");
+  console.log("Report:", REPORT_FILE);
+}
+
+run();
